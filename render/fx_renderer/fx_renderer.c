@@ -17,6 +17,7 @@
 #include <wlr/util/log.h>
 #include <xf86drm.h>
 
+#include "render/color.h"
 #include "render/egl.h"
 #include "render/fx_renderer/shaders.h"
 #include "render/fx_renderer/fx_renderer.h"
@@ -142,6 +143,39 @@ static void fx_renderer_destroy(struct wlr_renderer *wlr_renderer) {
 	free(renderer);
 }
 
+bool fx_renderer_supports_hdr(struct wlr_renderer *wlr_renderer) {
+	const struct wlr_drm_format_set *formats = fx_get_render_formats(wlr_renderer);
+	return formats != NULL &&
+		wlr_drm_format_set_get(formats, DRM_FORMAT_ABGR16161616F) != NULL &&
+		wlr_drm_format_set_get(formats, DRM_FORMAT_XBGR16161616F) != NULL;
+}
+
+// Whether a transform ends in PQ: wlroots draws the image of the pointer plane
+// of an HDR output with one.
+static bool is_pq_transform(struct wlr_color_transform *transform) {
+	if (transform != NULL && transform->type == COLOR_TRANSFORM_PIPELINE) {
+		struct wlr_color_transform_pipeline *pipeline =
+			wl_container_of(transform, pipeline, base);
+		transform = pipeline->len > 0 ? pipeline->transforms[pipeline->len - 1] : NULL;
+	}
+	return transform != NULL && transform->type == COLOR_TRANSFORM_INVERSE_EOTF &&
+		wlr_color_transform_inverse_eotf_from_base(transform)->tf ==
+			WLR_COLOR_TRANSFER_FUNCTION_ST2084_PQ;
+}
+
+// SDR white of the output whose pointer image is drawn into the buffer.
+static float get_pointer_sdr_white(struct fx_renderer *renderer, struct wlr_buffer *buffer) {
+	struct fx_offscreen_buffers *fbos;
+	wl_list_for_each(fbos, &renderer->offscreen_buffers, link) {
+		struct wlr_swapchain *swapchain = fbos->output->cursor_swapchain;
+		if (fbos->sdr_white > 0 && swapchain != NULL &&
+				wlr_swapchain_has_buffer(swapchain, buffer)) {
+			return fbos->sdr_white;
+		}
+	}
+	return FX_DEFAULT_SDR_WHITE;
+}
+
 static struct wlr_render_pass *begin_buffer_pass(struct wlr_renderer *wlr_renderer,
 		struct wlr_buffer *wlr_buffer, const struct wlr_buffer_pass_options *options) {
 	struct fx_renderer *renderer = fx_get_renderer(wlr_renderer);
@@ -170,6 +204,10 @@ static struct wlr_render_pass *begin_buffer_pass(struct wlr_renderer *wlr_render
 	if (!pass) {
 		TRACY_BOTH_ZONES_END_FAIL;
 		return NULL;
+	}
+	if (is_pq_transform(options->color_transform)) {
+		pass->color_target = FX_COLOR_TARGET_PQ;
+		pass->sdr_white = get_pointer_sdr_white(renderer, wlr_buffer);
 	}
 
 	TRACY_BOTH_ZONES_END;
@@ -495,8 +533,8 @@ struct wlr_renderer *fx_renderer_create_egl(struct wlr_egl *egl) {
 	renderer->exts.EXT_read_format_bgra =
 		check_gl_ext(exts_str, "GL_EXT_read_format_bgra");
 
-	renderer->exts.EXT_texture_type_2_10_10_10_REV =
-		check_gl_ext(exts_str, "GL_EXT_texture_type_2_10_10_10_REV");
+	// Part of GLES 3, which the shaders need; drivers do not have to list it
+	renderer->exts.EXT_texture_type_2_10_10_10_REV = true;
 
 	renderer->exts.OES_texture_half_float_linear =
 		check_gl_ext(exts_str, "GL_OES_texture_half_float_linear");

@@ -1,3 +1,3 @@
-test('color', executable('color', 'color.c',
-	dependencies: scenefx,
-))
+foreach name : ['color', 'hdr']
+	test(name, executable(name, name + '.c', dependencies: scenefx))
+endforeach

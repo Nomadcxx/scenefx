@@ -862,6 +862,11 @@ void wlr_scene_output_destroy(struct wlr_scene_output *scene_output);
  * "clipped", "transform", "color" or "rejected" (by the backend).
  */
 const char *wlr_scene_output_get_scanout_reason(struct wlr_scene_output *scene_output);
+/**
+ * Set the brightness of SDR white, in cd/m², while the output has a PQ image
+ * description. The default is 203. PQ content keeps its own brightness.
+ */
+void wlr_scene_output_set_sdr_white(struct wlr_scene_output *scene_output, float nits);
 
 /**
  * Set the output's position in the scene-graph.

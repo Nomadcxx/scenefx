@@ -267,7 +267,7 @@ bool link_tex_program(struct tex_shader *shader, enum fx_tex_shader_source sourc
 	shader->source_pq = glGetUniformLocation(prog, "source_pq");
 	shader->source_scale = glGetUniformLocation(prog, "source_scale");
 	shader->source_matrix = glGetUniformLocation(prog, "source_matrix");
-	shader->sdr_target = glGetUniformLocation(prog, "sdr_target");
+	shader->color_target = glGetUniformLocation(prog, "color_target");
 
 	if (!effects) {
 		return true;

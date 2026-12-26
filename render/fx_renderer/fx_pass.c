@@ -71,16 +71,17 @@ bool fx_render_pass_init_offscreen_buffers(struct wlr_render_pass *render_pass,
 	struct fx_renderer *renderer = pass->buffer->renderer;
 	const int width = pass->buffer->buffer->width;
 	const int height = pass->buffer->buffer->height;
+	const bool hdr = pass->color_target == FX_COLOR_TARGET_BLEND;
 	bool failed = false;
-	fx_framebuffer_get_or_create_custom(renderer, output->allocator, width, height, false,
+	fx_framebuffer_get_or_create_custom(renderer, output->allocator, width, height, false, hdr,
 			&pass->fx_offscreen_buffers->blur_saved_pixels_buffer, &failed);
-	fx_framebuffer_get_or_create_custom(renderer, output->allocator, width, height, true,
+	fx_framebuffer_get_or_create_custom(renderer, output->allocator, width, height, true, hdr,
 			&pass->fx_offscreen_buffers->effects_buffer, &failed);
-	fx_framebuffer_get_or_create_custom(renderer, output->allocator, width, height, true,
+	fx_framebuffer_get_or_create_custom(renderer, output->allocator, width, height, true, hdr,
 			&pass->fx_offscreen_buffers->effects_buffer_swapped, &failed);
-	fx_framebuffer_get_or_create_custom(renderer, output->allocator, width, height, false,
+	fx_framebuffer_get_or_create_custom(renderer, output->allocator, width, height, false, hdr,
 			&pass->fx_offscreen_buffers->optimized_blur_buffer, &failed);
-	fx_framebuffer_get_or_create_custom(renderer, output->allocator, width, height, false,
+	fx_framebuffer_get_or_create_custom(renderer, output->allocator, width, height, false, hdr,
 			&pass->fx_offscreen_buffers->optimized_no_blur_buffer, &failed);
 
 	// Bind back to the default buffer
@@ -107,6 +108,45 @@ struct fx_gles_render_pass *fx_get_render_pass(struct wlr_render_pass *render_pa
 	return pass;
 }
 
+bool fx_render_pass_begin_hdr(struct wlr_render_pass *render_pass,
+		struct wlr_output *output, float sdr_white, pixman_region32_t *damage) {
+	struct fx_gles_render_pass *pass = fx_get_render_pass(render_pass);
+	struct fx_offscreen_buffers *fbos = fx_offscreen_buffers_try_get(output);
+	if (fbos == NULL) {
+		return false;
+	}
+
+	struct wlr_buffer *target = pass->buffer->buffer;
+	struct fx_framebuffer *previous = fbos->hdr_buffer;
+	bool failed = false;
+	fx_framebuffer_get_or_create_custom(pass->buffer->renderer, output->allocator,
+		target->width, target->height, false, true, &fbos->hdr_buffer, &failed);
+	if (failed || fx_framebuffer_get_fbo(fbos->hdr_buffer) == 0) {
+		fx_framebuffer_bind(pass->buffer);
+		return false;
+	}
+	if (fbos->hdr_buffer != previous) {
+		pixman_region32_union_rect(damage, damage, 0, 0, target->width, target->height);
+	}
+
+	pass->pq_buffer = pass->buffer;
+	pass->buffer = fbos->hdr_buffer;
+	pass->color_target = FX_COLOR_TARGET_BLEND;
+	pass->sdr_white = sdr_white;
+	pixman_region32_copy(&pass->pq_damage, damage);
+	fx_framebuffer_bind(pass->buffer);
+	return true;
+}
+
+// Writes what was composited to the real buffer.
+static void render_pass_convert_to_pq(struct fx_gles_render_pass *pass) {
+	struct fx_framebuffer *composited = pass->buffer;
+	pass->buffer = pass->pq_buffer;
+	pass->pq_buffer = NULL;
+	pass->color_target = FX_COLOR_TARGET_PQ;
+	fx_render_pass_read_to_buffer(pass, &pass->pq_damage, pass->buffer, composited);
+}
+
 static bool render_pass_submit(struct wlr_render_pass *wlr_pass) {
 	struct fx_gles_render_pass *pass = fx_get_render_pass(wlr_pass);
 	struct fx_renderer *renderer = pass->buffer->renderer;
@@ -115,6 +155,10 @@ static bool render_pass_submit(struct wlr_render_pass *wlr_pass) {
 
 	TRACY_BOTH_ZONES_START(pass->buffer->renderer);
 	push_fx_debug(renderer);
+
+	if (pass->pq_buffer != NULL) {
+		render_pass_convert_to_pq(pass);
+	}
 
 	if (timer) {
 		// clear disjoint flag
@@ -165,6 +209,7 @@ out:
 
 	pass->fx_offscreen_buffers = NULL;
 	pixman_region32_fini(&pass->blur_padding_region);
+	pixman_region32_fini(&pass->pq_damage);
 
 	free(pass);
 
@@ -348,30 +393,34 @@ static bool apply_clip_region(pixman_region32_t *clip_region,
 	return false;
 }
 
-// SDR white when the target is SDR: the reference white PQ content assumes.
-#define SDR_REFERENCE_WHITE 203.0f
-
-// Converts a texture that is not SDR to the encoding SDR is blended in.
-static void set_color_uniforms(const struct tex_shader *shader,
+// Converts a texture that is not encoded as the target is.
+static void set_color_uniforms(const struct fx_gles_render_pass *pass,
+		const struct tex_shader *shader,
 		const struct wlr_render_texture_options *options) {
-	struct wlr_color_primaries srgb;
+	struct wlr_color_primaries srgb, bt2020;
 	wlr_color_primaries_from_named(&srgb, WLR_COLOR_NAMED_PRIMARIES_SRGB);
+	wlr_color_primaries_from_named(&bt2020, WLR_COLOR_NAMED_PRIMARIES_BT2020);
 	bool pq = options->transfer_function == WLR_COLOR_TRANSFER_FUNCTION_ST2084_PQ;
 	bool wide = options->primaries != NULL &&
 		memcmp(options->primaries, &srgb, sizeof(srgb)) != 0;
 
-	glUniform1i(shader->convert_color, pq || wide);
-	if (!pq && !wide) {
+	bool to_pq = pass->color_target == FX_COLOR_TARGET_PQ;
+
+	glUniform1i(shader->convert_color, pq || wide || to_pq);
+	if (!pq && !wide && !to_pq) {
 		return;
 	}
 
 	float matrix[9];
 	wlr_color_primaries_transform_absolute_colorimetric(
-		options->primaries != NULL ? options->primaries : &srgb, &srgb, matrix);
+		options->primaries != NULL ? options->primaries : &srgb,
+		to_pq ? &bt2020 : &srgb, matrix);
 	glUniform1i(shader->source_pq, pq);
-	glUniform1f(shader->source_scale, pq ? 10000.0f / SDR_REFERENCE_WHITE : 1.0f);
+	// What 1.0 is in linear light, on either side
+	glUniform1f(shader->source_scale, (pq ? 10000.0f : pass->sdr_white) /
+		(to_pq ? 10000.0f : pass->sdr_white));
 	glUniformMatrix3fv(shader->source_matrix, 1, GL_TRUE, matrix);
-	glUniform1i(shader->sdr_target, true);
+	glUniform1i(shader->color_target, pass->color_target);
 }
 
 void fx_render_pass_add_texture(struct fx_gles_render_pass *pass,
@@ -502,7 +551,7 @@ void fx_render_pass_add_texture(struct fx_gles_render_pass *pass,
 	glUniform1f(shader->alpha, alpha);
 
 	glUniform1f(shader->discard_transparent, fx_options->discard_transparent);
-	set_color_uniforms(shader, options);
+	set_color_uniforms(pass, shader, options);
 
 	if (use_effects) {
 		struct fx_corner_fradii corners = fx_options->corners;
@@ -1368,6 +1417,8 @@ struct fx_gles_render_pass *fx_begin_buffer_pass(struct fx_framebuffer *buffer,
 	pass->fx_offscreen_buffers = NULL;
 	pixman_region32_init(&pass->blur_padding_region);
 	pass->has_blur = false;
+	pass->sdr_white = FX_DEFAULT_SDR_WHITE;
+	pixman_region32_init(&pass->pq_damage);
 
 	matrix_projection(pass->projection_matrix, wlr_buffer->width, wlr_buffer->height,
 		WL_OUTPUT_TRANSFORM_FLIPPED_180);

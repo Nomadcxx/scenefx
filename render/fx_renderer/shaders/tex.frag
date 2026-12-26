@@ -27,13 +27,14 @@ uniform sampler2D tex;
 
 uniform float alpha;
 
-// Set for a texture that is not SDR. It is converted to the encoding that SDR
-// is blended in, extended past 1.0 (SDR white) and below 0.0 (outside sRGB).
+// Set for a texture whose encoding is not that of the target. Outputs are
+// blended in gamma 2.2 with sRGB primaries, extended past 1.0 (SDR white) and
+// below 0.0 (outside sRGB) where the target can hold that.
 uniform bool convert_color;
 uniform bool source_pq; // else gamma 2.2
-uniform float source_scale; // of linear light, so that SDR white is 1.0
-uniform mat3 source_matrix; // to sRGB primaries
-uniform bool sdr_target;
+uniform float source_scale; // of linear light, to the target's unit
+uniform mat3 source_matrix; // to the target's primaries
+uniform int color_target; // enum fx_color_target
 
 #if EFFECTS
 uniform vec2 size;
@@ -83,17 +84,34 @@ vec3 roll_off(vec3 color) {
 	return color * ((knee + excess / (1.0 + excess / (1.0 - knee))) / peak);
 }
 
-vec4 to_blend_space(vec4 color) {
+vec3 linear_to_pq(vec3 color) {
+	const float c1 = 0.8359375;
+	const float c2 = 18.8515625;
+	const float c3 = 18.6875;
+	vec3 power = pow(clamp(color, 0.0, 1.0), vec3(0.1593017578125));
+	return pow((c1 + c2 * power) / (1.0 + c3 * power), vec3(78.84375));
+}
+
+vec3 signed_pow(vec3 color, float exponent) {
+	return sign(color) * pow(abs(color), vec3(exponent));
+}
+
+vec4 to_target(vec4 color) {
 	if (!convert_color || color.a == 0.0) {
 		return color;
 	}
 	vec3 rgb = color.rgb / color.a;
-	rgb = source_pq ? pq_to_linear(rgb) : pow(max(rgb, 0.0), vec3(2.2));
+	rgb = source_pq ? pq_to_linear(rgb) : signed_pow(rgb, 2.2);
 	rgb = source_matrix * (rgb * source_scale);
-	if (sdr_target) {
-		rgb = max(roll_off(rgb), 0.0);
+	if (color_target == 2) { // FX_COLOR_TARGET_PQ
+		rgb = linear_to_pq(rgb);
+	} else {
+		if (color_target == 0) { // FX_COLOR_TARGET_SDR
+			rgb = max(roll_off(rgb), 0.0);
+		}
+		rgb = signed_pow(rgb, 1.0 / 2.2);
 	}
-	return vec4(sign(rgb) * pow(abs(rgb), vec3(1.0 / 2.2)) * color.a, color.a);
+	return vec4(rgb * color.a, color.a);
 }
 
 #if EFFECTS
@@ -124,9 +142,9 @@ void main() {
 		clip_radius_bottom_right
 	);
 
-	fragColor = to_blend_space(sample_texture()) * alpha * quad_corner_alpha * clip_corner_alpha;
+	fragColor = to_target(sample_texture()) * alpha * quad_corner_alpha * clip_corner_alpha;
 #else
-	fragColor = to_blend_space(sample_texture()) * alpha;
+	fragColor = to_target(sample_texture()) * alpha;
 #endif
 
 	if (discard_transparent && fragColor.a == 0.0) {

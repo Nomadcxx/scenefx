@@ -18,6 +18,7 @@
 #include <wlr/util/transform.h>
 
 #include "render/color.h"
+#include "render/pass.h"
 #include "render/tracy.h"
 #include "scenefx/render/fx_renderer/fx_offscreen_buffers.h"
 #include "scenefx/render/pass.h"
@@ -2629,6 +2630,37 @@ const char *wlr_scene_output_get_scanout_reason(struct wlr_scene_output *scene_o
 	return entry != NULL ? entry->reason : "no_candidate";
 }
 
+void wlr_scene_output_set_sdr_white(struct wlr_scene_output *scene_output, float nits) {
+	struct fx_offscreen_buffers *fbos = fx_offscreen_buffers_try_get(scene_output->output);
+	if (fbos == NULL || fbos->sdr_white == nits) {
+		return;
+	}
+	fbos->sdr_white = nits;
+	scene_output_damage_whole(scene_output);
+}
+
+// Whether the state is for an output that takes PQ. When that changes, nothing
+// drawn before is of use.
+static bool scene_output_update_hdr(struct wlr_scene_output *scene_output,
+		const struct wlr_output_state *state) {
+	const struct wlr_output_image_description *description =
+		output_pending_image_description(scene_output->output, state);
+	bool hdr = description != NULL &&
+		description->transfer_function == WLR_COLOR_TRANSFER_FUNCTION_ST2084_PQ;
+
+	struct fx_offscreen_buffers *fbos = fx_offscreen_buffers_try_get(scene_output->output);
+	if (fbos == NULL || fbos->hdr == hdr) {
+		return hdr;
+	}
+	fbos->hdr = hdr;
+	if (!hdr) {
+		fx_offscreen_buffers_drop_hdr(fbos);
+	}
+	mark_all_optimized_blur_nodes_dirty(&scene_output->scene->tree.node);
+	scene_output_damage_whole(scene_output);
+	return hdr;
+}
+
 void wlr_scene_output_destroy(struct wlr_scene_output *scene_output) {
 	if (scene_output == NULL) {
 		return;
@@ -3282,6 +3314,8 @@ bool wlr_scene_output_build_state(struct wlr_scene_output *scene_output,
 		render_data.scale = state->scale;
 	}
 
+	const bool hdr = scene_output_update_hdr(scene_output, state);
+
 	render_data.trans_width = resolution_width;
 	render_data.trans_height = resolution_height;
 	wlr_output_transform_coords(render_data.transform,
@@ -3440,7 +3474,8 @@ bool wlr_scene_output_build_state(struct wlr_scene_output *scene_output,
 	struct wlr_render_pass *render_pass = wlr_renderer_begin_buffer_pass(output->renderer, buffer,
 			&(struct wlr_buffer_pass_options){
 		.timer = timer ? timer->render_timer : NULL,
-		.color_transform = scene_output->combined_color_transform,
+		// No color_transform: that is how wlroots asks for a pointer image in
+		// PQ. The pass of an output is told by fx_render_pass_begin_hdr.
 		.signal_timeline = scene_output->in_timeline,
 		.signal_point = scene_output->in_point,
 	});
@@ -3456,6 +3491,22 @@ bool wlr_scene_output_build_state(struct wlr_scene_output *scene_output,
 	pixman_region32_init(&render_data.damage);
 	wlr_damage_ring_rotate_buffer(&scene_output->damage_ring, buffer,
 		&render_data.damage);
+
+	if (hdr) {
+		struct fx_offscreen_buffers *fbos = fx_offscreen_buffers_try_get(output);
+		float sdr_white = fbos != NULL && fbos->sdr_white > 0 ?
+			fbos->sdr_white : FX_DEFAULT_SDR_WHITE;
+		if (!fx_render_pass_begin_hdr(render_pass, output, sdr_white, &render_data.damage)) {
+			wlr_log(WLR_ERROR, "Failed to composite output '%s' for HDR", output->name);
+			wlr_render_pass_submit(render_pass);
+			pixman_region32_fini(&render_data.damage);
+			wlr_buffer_unlock(buffer);
+			wlr_damage_ring_add_whole(&scene_output->damage_ring);
+
+			TRACY_MARK_FRAME;
+			return false;
+		}
+	}
 
 	struct fx_gles_render_pass *fx_pass = fx_get_render_pass(render_pass);
 	bool should_compensate_blur = false;

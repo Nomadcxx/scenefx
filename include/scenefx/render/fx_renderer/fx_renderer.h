@@ -15,6 +15,12 @@ struct wlr_renderer *fx_renderer_create(struct wlr_backend *backend);
 struct fx_renderer *fx_get_renderer(struct wlr_renderer *wlr_renderer);
 
 bool fx_renderer_check_ext(struct wlr_renderer *renderer, const char *ext);
+
+/**
+ * Whether outputs with a PQ image description can be composited, which needs
+ * floating-point render targets.
+ */
+bool fx_renderer_supports_hdr(struct wlr_renderer *renderer);
 GLuint fx_renderer_get_buffer_fbo(struct wlr_renderer *renderer, struct wlr_buffer *buffer);
 
 //

@@ -117,12 +117,12 @@ struct tex_shader {
 
 	GLint discard_transparent;
 
-	// Only used for textures that are not SDR
+	// Only used for textures not encoded as the target is
 	GLint convert_color;
 	GLint source_pq;
 	GLint source_scale;
 	GLint source_matrix;
-	GLint sdr_target;
+	GLint color_target;
 
 	// Only used for the effects shader
 	struct {

@@ -24,8 +24,16 @@ struct fx_offscreen_buffers {
 	struct fx_framebuffer *effects_buffer;
 	// Swap buffer used for effects
 	struct fx_framebuffer *effects_buffer_swapped;
+
+	// What an output with a PQ image description is composited in, before the
+	// conversion to PQ. NULL while the output is SDR.
+	struct fx_framebuffer *hdr_buffer;
+	bool hdr; // whether the last state built was for PQ
+	float sdr_white; // cd/m², or 0 for the default
+	struct wlr_output *output;
 };
 
+void fx_offscreen_buffers_drop_hdr(struct fx_offscreen_buffers *fbos);
 void fx_offscreen_buffers_destroy(struct fx_offscreen_buffers *fbos);
 struct fx_offscreen_buffers *fx_offscreen_buffers_try_get(struct wlr_output *output);
 

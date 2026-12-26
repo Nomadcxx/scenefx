@@ -9,6 +9,12 @@
 #include "render/egl.h"
 #include "types/fx/clipped_region.h"
 
+enum fx_color_target {
+	FX_COLOR_TARGET_SDR,
+	FX_COLOR_TARGET_BLEND, // SDR with values outside 0.0 to 1.0
+	FX_COLOR_TARGET_PQ, // with BT.2020 primaries
+};
+
 struct fx_gles_render_pass {
 	struct wlr_render_pass base;
 	struct fx_framebuffer *buffer;
@@ -25,6 +31,13 @@ struct fx_gles_render_pass {
 	// NULL when no advanced effects like blur is being used in the current pass.
 	// Call `fx_render_pass_init_offscreen_buffers` to use advanced effects.
 	struct fx_offscreen_buffers *fx_offscreen_buffers;
+
+	enum fx_color_target color_target;
+	float sdr_white; // cd/m²
+	// Where the result goes in PQ once it is composited in `buffer`, and what
+	// part of it changed. NULL unless fx_render_pass_begin_hdr was called.
+	struct fx_framebuffer *pq_buffer;
+	pixman_region32_t pq_damage;
 };
 
 struct fx_gradient {

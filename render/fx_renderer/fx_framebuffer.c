@@ -1,3 +1,4 @@
+#include <drm_fourcc.h>
 #include <stdlib.h>
 #include <wlr/interfaces/wlr_buffer.h>
 #include <wlr/render/allocator.h>
@@ -86,20 +87,26 @@ GLuint fx_framebuffer_get_fbo(struct fx_framebuffer *buffer) {
 }
 
 void fx_framebuffer_get_or_create_custom(struct fx_renderer *renderer,
-		struct wlr_allocator *allocator, int width, int height, bool has_alpha,
+		struct wlr_allocator *allocator, int width, int height, bool has_alpha, bool hdr,
 		struct fx_framebuffer **fx_framebuffer, bool *failed) {
 	if (*failed) {
 		return;
 	}
 
+	const uint32_t drm_format = hdr ?
+		(has_alpha ? DRM_FORMAT_ABGR16161616F : DRM_FORMAT_XBGR16161616F) :
+		get_fx_format_from_gl(GL_RGBA, GL_UNSIGNED_BYTE, has_alpha)->drm_format;
+
 	if (*fx_framebuffer != NULL) {
 		struct wlr_buffer *wlr_buffer = (*fx_framebuffer)->buffer;
 		if (wlr_buffer != NULL) {
-			if (wlr_buffer->width == width && wlr_buffer->height == height) {
+			struct wlr_dmabuf_attributes dmabuf;
+			if (wlr_buffer->width == width && wlr_buffer->height == height &&
+					(!wlr_buffer_get_dmabuf(wlr_buffer, &dmabuf) || dmabuf.format == drm_format)) {
 				return;
 			}
-			// Create a new wlr_buffer if it's null or if the output size has
-			// changed
+			// Create a new wlr_buffer if it's null or if the output size or the
+			// format has changed
 			wlr_buffer_drop(wlr_buffer);
 		} else {
 			fx_framebuffer_destroy(*fx_framebuffer);
@@ -110,9 +117,7 @@ void fx_framebuffer_get_or_create_custom(struct fx_renderer *renderer,
 	// Get the best supported DRM format (DMABUF if supported)
 	const struct wlr_drm_format_set *texture_formats = wlr_renderer_get_texture_formats(
 			&renderer->wlr_renderer, renderer->wlr_renderer.render_buffer_caps);
-	const struct fx_pixel_format *pix_format =
-		get_fx_format_from_gl(GL_RGBA, GL_UNSIGNED_BYTE, has_alpha);
-	const struct wlr_drm_format *format = wlr_drm_format_set_get(texture_formats, pix_format->drm_format);
+	const struct wlr_drm_format *format = wlr_drm_format_set_get(texture_formats, drm_format);
 	if (format == NULL) {
 		wlr_log(WLR_ERROR, "Failed to get a supported texture format while allocating buffer");
 		*failed = true;

@@ -7,6 +7,13 @@
 #include "scenefx/render/fx_renderer/fx_renderer.h"
 #include "scenefx/render/fx_renderer/fx_offscreen_buffers.h"
 
+void fx_offscreen_buffers_drop_hdr(struct fx_offscreen_buffers *fbos) {
+	if (fbos->hdr_buffer != NULL) {
+		wlr_buffer_drop(fbos->hdr_buffer->buffer);
+		fbos->hdr_buffer = NULL;
+	}
+}
+
 static void addon_handle_destroy(struct wlr_addon *addon) {
 	struct fx_offscreen_buffers *fbos = wl_container_of(addon, fbos, addon);
 
@@ -31,6 +38,7 @@ static void addon_handle_destroy(struct wlr_addon *addon) {
 		wlr_buffer_drop(fbos->effects_buffer_swapped->buffer);
 		fbos->effects_buffer_swapped = NULL;
 	}
+	fx_offscreen_buffers_drop_hdr(fbos);
 
 	wl_list_remove(&fbos->link);
 	wlr_addon_finish(&fbos->addon);
@@ -87,6 +95,7 @@ create_new:;
 		free(fbos);
 		return NULL;
 	}
+	fbos->output = output;
 	wl_list_insert(&renderer->offscreen_buffers, &fbos->link);
 	return fbos;
 }

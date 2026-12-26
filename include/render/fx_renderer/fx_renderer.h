@@ -58,7 +58,7 @@ struct fx_framebuffer {
  * Note: Does not bind back to the default Framebuffer!
  */
 void fx_framebuffer_get_or_create_custom(struct fx_renderer *fx_renderer,
-		struct wlr_allocator *allocator, int width, int height, bool has_alpha,
+		struct wlr_allocator *allocator, int width, int height, bool has_alpha, bool hdr,
 		struct fx_framebuffer **fx_buffer, bool *failed);
 
 struct fx_framebuffer *fx_framebuffer_get_or_create(struct fx_renderer *renderer,

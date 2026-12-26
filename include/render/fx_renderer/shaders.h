@@ -123,6 +123,7 @@ struct tex_shader {
 	GLint source_scale;
 	GLint source_matrix;
 	GLint color_target;
+	GLint tint;
 
 	// Only used for the effects shader
 	struct {

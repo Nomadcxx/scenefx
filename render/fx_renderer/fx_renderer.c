@@ -163,17 +163,22 @@ static bool is_pq_transform(struct wlr_color_transform *transform) {
 			WLR_COLOR_TRANSFER_FUNCTION_ST2084_PQ;
 }
 
-// SDR white of the output whose pointer image is drawn into the buffer.
-static float get_pointer_sdr_white(struct fx_renderer *renderer, struct wlr_buffer *buffer) {
+// The colours of the output whose pointer image is drawn into the buffer.
+static void set_pointer_colors(struct fx_gles_render_pass *pass, struct wlr_buffer *buffer) {
 	struct fx_offscreen_buffers *fbos;
-	wl_list_for_each(fbos, &renderer->offscreen_buffers, link) {
+	wl_list_for_each(fbos, &pass->buffer->renderer->offscreen_buffers, link) {
 		struct wlr_swapchain *swapchain = fbos->output->cursor_swapchain;
-		if (fbos->sdr_white > 0 && swapchain != NULL &&
-				wlr_swapchain_has_buffer(swapchain, buffer)) {
-			return fbos->sdr_white;
+		if (swapchain == NULL || !wlr_swapchain_has_buffer(swapchain, buffer)) {
+			continue;
 		}
+		if (fbos->sdr_white > 0) {
+			pass->sdr_white = fbos->sdr_white;
+		}
+		if (fbos->hdr) {
+			memcpy(pass->tint, fbos->tint, sizeof(pass->tint));
+		}
+		return;
 	}
-	return FX_DEFAULT_SDR_WHITE;
 }
 
 static struct wlr_render_pass *begin_buffer_pass(struct wlr_renderer *wlr_renderer,
@@ -207,7 +212,7 @@ static struct wlr_render_pass *begin_buffer_pass(struct wlr_renderer *wlr_render
 	}
 	if (is_pq_transform(options->color_transform)) {
 		pass->color_target = FX_COLOR_TARGET_PQ;
-		pass->sdr_white = get_pointer_sdr_white(renderer, wlr_buffer);
+		set_pointer_colors(pass, wlr_buffer);
 	}
 
 	TRACY_BOTH_ZONES_END;

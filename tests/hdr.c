@@ -1,6 +1,7 @@
 #include "fixture.h"
 
 #include <string.h>
+#include <wlr/interfaces/wlr_output.h>
 #include <wlr/render/color.h>
 #include <wlr/render/swapchain.h>
 
@@ -278,6 +279,90 @@ static bool test_pointer(struct fixture *f) {
 	return ok;
 }
 
+// As a night light sets it: straight ramps up to each channel's strength.
+static void set_tint(struct screen *s, const float strength[static 3]) {
+	uint16_t table[3][16];
+	for (int c = 0; c < 3; c++) {
+		for (int i = 0; i < 16; i++) {
+			table[c][i] = 65535 * strength[c] * i / 15;
+		}
+	}
+	wlr_color_transform_unref(s->scene_output->gamma_lut_color_transform);
+	s->scene_output->gamma_lut_color_transform =
+		wlr_color_transform_init_lut_3x1d(16, table[0], table[1], table[2]);
+	s->scene_output->gamma_lut_changed = true;
+}
+
+static bool takes_all(struct wlr_output *output, const struct wlr_output_state *state) {
+	return true;
+}
+
+// A tint looks in HDR as it does in SDR, and the table stays off the hardware,
+// which would apply it to PQ.
+static bool test_tint(struct fixture *f) {
+	const struct { const char *name; float tint[3]; } cases[] = {
+		{"tint", {1, 0.8, 0.5}},
+		{"tint changed", {1, 0.5, 0.25}},
+		{"tint off", {1, 1, 1}},
+	};
+	struct screen plain, tinted;
+	if (!screen_init(&plain, f) || !screen_init(&tinted, f)) {
+		return false;
+	}
+	struct wlr_scene_rect *want =
+		wlr_scene_rect_create(&plain.scene->tree, SIZE, SIZE, (float[]){1, 1, 1, 1});
+	wlr_scene_rect_create(&tinted.scene->tree, SIZE, SIZE, (float[]){1, 1, 1, 1});
+	bool ok = true;
+	for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); i++) {
+		const float *t = cases[i].tint;
+		wlr_scene_rect_set_color(want, (float[]){t[0], t[1], t[2], 1});
+		int rgb[3];
+		struct wlr_buffer *buffer = screen_draw(&plain, true);
+		ok &= buffer != NULL && read_middle(f, buffer, READ, rgb);
+		wlr_buffer_unlock(buffer);
+		set_tint(&tinted, t);
+		ok &= screen_shows(&tinted, true, cases[i].name, rgb);
+	}
+
+	// The headless backend has no table, and takes no description.
+	struct wlr_output_impl impl = *tinted.output->impl;
+	const struct wlr_output_impl *headless = tinted.output->impl;
+	impl.test = takes_all;
+	tinted.output->impl = &impl;
+	tinted.output->enabled = true;
+	tinted.output->supported_primaries = WLR_COLOR_NAMED_PRIMARIES_BT2020;
+	tinted.output->supported_transfer_functions = WLR_COLOR_TRANSFER_FUNCTION_ST2084_PQ;
+	for (int i = 0; i < 4; i++) {
+		bool hdr = i % 2 == 0;
+		set_tint(&tinted, cases[0].tint);
+		struct wlr_output_state state;
+		wlr_output_state_init(&state);
+		if (hdr) {
+			wlr_output_state_set_image_description(&state, &(struct wlr_output_image_description){
+				.primaries = WLR_COLOR_NAMED_PRIMARIES_BT2020,
+				.transfer_function = WLR_COLOR_TRANSFER_FUNCTION_ST2084_PQ,
+			});
+		}
+		// The switch alone has to move the table, whether it changed or not
+		tinted.scene_output->gamma_lut_changed = i < 1;
+		ok &= wlr_scene_output_build_state(tinted.scene_output, &state,
+			&(struct wlr_scene_output_state_options){ .swapchain = tinted.swapchain });
+		bool staged = state.committed & WLR_OUTPUT_STATE_COLOR_TRANSFORM;
+		if (!staged || (state.color_transform != NULL) == hdr) {
+			fprintf(stderr, "FAIL tint, step %d: table %s in %s\n", i, !staged ? "not touched" :
+				state.color_transform != NULL ? "on the hardware" : "off the hardware",
+				hdr ? "HDR" : "SDR");
+			ok = false;
+		}
+		wlr_output_state_finish(&state);
+	}
+	tinted.output->impl = headless;
+	tinted.output->enabled = false;
+	screen_finish(&plain);
+	screen_finish(&tinted);
+	return ok;
+}
+
 int main(void) {
 	struct fixture f;
 	if (!fixture_init(&f)) {
@@ -295,6 +380,7 @@ int main(void) {
 	ok &= test_partial_redraw(&f);
 	ok &= test_back_to_sdr(&f);
 	ok &= test_pointer(&f);
+	ok &= test_tint(&f);
 	fixture_finish(&f);
 	return ok ? EXIT_SUCCESS : EXIT_FAILURE;
 }

@@ -2649,10 +2649,30 @@ static bool scene_output_update_hdr(struct wlr_scene_output *scene_output,
 		description->transfer_function == WLR_COLOR_TRANSFER_FUNCTION_ST2084_PQ;
 
 	struct fx_offscreen_buffers *fbos = fx_offscreen_buffers_try_get(scene_output->output);
-	if (fbos == NULL || fbos->hdr == hdr) {
+	if (fbos == NULL) {
+		return hdr;
+	}
+	if (hdr) {
+		// The hardware would apply a gamma table to PQ, so its effect goes into
+		// the conversion instead: what it does to white, for each channel. That
+		// is all a night light's table does.
+		float tint[3] = {1, 1, 1};
+		if (scene_output->gamma_lut_color_transform != NULL) {
+			wlr_color_transform_eval(scene_output->gamma_lut_color_transform, tint,
+				(float[]){1, 1, 1});
+		}
+		if (memcmp(tint, fbos->tint, sizeof(tint)) != 0) {
+			memcpy(fbos->tint, tint, sizeof(tint));
+			scene_output_damage_whole(scene_output);
+		}
+	}
+	if (fbos->hdr == hdr) {
 		return hdr;
 	}
 	fbos->hdr = hdr;
+	if (scene_output->gamma_lut_color_transform != NULL) {
+		scene_output->gamma_lut_changed = true;
+	}
 	if (!hdr) {
 		fx_offscreen_buffers_drop_hdr(fbos);
 	}
@@ -2968,7 +2988,10 @@ static enum scene_direct_scanout_result scene_entry_try_direct_scanout(
 	}
 
 	const struct wlr_output_image_description *img_desc = output_pending_image_description(scene_output->output, state);
-	if (!color_management_is_scanout_allowed(img_desc, buffer)) {
+	struct fx_offscreen_buffers *fbos = fx_offscreen_buffers_try_get(scene_output->output);
+	const float white[3] = {1, 1, 1};
+	bool tinted = fbos != NULL && fbos->hdr && memcmp(fbos->tint, white, sizeof(white)) != 0;
+	if (tinted || !color_management_is_scanout_allowed(img_desc, buffer)) {
 		*reason = "color";
 		return SCANOUT_INELIGIBLE;
 	}
@@ -3154,7 +3177,7 @@ out:
 }
 
 static void scene_output_state_attempt_gamma(struct wlr_scene_output *scene_output,
-		struct wlr_output_state *state) {
+		struct wlr_output_state *state, bool hdr) {
 	if (!scene_output->gamma_lut_changed) {
 		return;
 	}
@@ -3164,10 +3187,15 @@ static void scene_output_state_attempt_gamma(struct wlr_scene_output *scene_outp
 		return;
 	}
 
-	wlr_output_state_set_color_transform(&gamma_pending, scene_output->gamma_lut_color_transform);
+	wlr_output_state_set_color_transform(&gamma_pending,
+		hdr ? NULL : scene_output->gamma_lut_color_transform);
 	scene_output->gamma_lut_changed = false;
 
 	if (!wlr_output_test_state(scene_output->output, &gamma_pending)) {
+		if (hdr) {
+			wlr_output_state_finish(&gamma_pending);
+			return;
+		}
 		wlr_gamma_control_v1_send_failed_and_destroy(scene_output->gamma_lut);
 
 		scene_output->gamma_lut = NULL;
@@ -3417,7 +3445,7 @@ bool wlr_scene_output_build_state(struct wlr_scene_output *scene_output,
 	}
 
 	if (scanout) {
-		scene_output_state_attempt_gamma(scene_output, state);
+		scene_output_state_attempt_gamma(scene_output, state, hdr);
 
 		if (timer) {
 			struct timespec end_time, duration;
@@ -3496,7 +3524,9 @@ bool wlr_scene_output_build_state(struct wlr_scene_output *scene_output,
 		struct fx_offscreen_buffers *fbos = fx_offscreen_buffers_try_get(output);
 		float sdr_white = fbos != NULL && fbos->sdr_white > 0 ?
 			fbos->sdr_white : FX_DEFAULT_SDR_WHITE;
-		if (!fx_render_pass_begin_hdr(render_pass, output, sdr_white, &render_data.damage)) {
+		const float none[3] = {1, 1, 1};
+		if (!fx_render_pass_begin_hdr(render_pass, output, sdr_white,
+				fbos != NULL ? fbos->tint : none, &render_data.damage)) {
 			wlr_log(WLR_ERROR, "Failed to composite output '%s' for HDR", output->name);
 			wlr_render_pass_submit(render_pass);
 			pixman_region32_fini(&render_data.damage);
@@ -3703,7 +3733,7 @@ bool wlr_scene_output_build_state(struct wlr_scene_output *scene_output,
 	}
 
 	if (!render_gamma_lut) {
-		scene_output_state_attempt_gamma(scene_output, state);
+		scene_output_state_attempt_gamma(scene_output, state, hdr);
 	}
 
 	TRACY_MARK_FRAME;

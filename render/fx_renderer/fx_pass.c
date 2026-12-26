@@ -109,7 +109,8 @@ struct fx_gles_render_pass *fx_get_render_pass(struct wlr_render_pass *render_pa
 }
 
 bool fx_render_pass_begin_hdr(struct wlr_render_pass *render_pass,
-		struct wlr_output *output, float sdr_white, pixman_region32_t *damage) {
+		struct wlr_output *output, float sdr_white,
+		const float tint[static 3], pixman_region32_t *damage) {
 	struct fx_gles_render_pass *pass = fx_get_render_pass(render_pass);
 	struct fx_offscreen_buffers *fbos = fx_offscreen_buffers_try_get(output);
 	if (fbos == NULL) {
@@ -133,6 +134,7 @@ bool fx_render_pass_begin_hdr(struct wlr_render_pass *render_pass,
 	pass->buffer = fbos->hdr_buffer;
 	pass->color_target = FX_COLOR_TARGET_BLEND;
 	pass->sdr_white = sdr_white;
+	memcpy(pass->tint, tint, sizeof(pass->tint));
 	pixman_region32_copy(&pass->pq_damage, damage);
 	fx_framebuffer_bind(pass->buffer);
 	return true;
@@ -421,6 +423,8 @@ static void set_color_uniforms(const struct fx_gles_render_pass *pass,
 		(to_pq ? 10000.0f : pass->sdr_white));
 	glUniformMatrix3fv(shader->source_matrix, 1, GL_TRUE, matrix);
 	glUniform1i(shader->color_target, pass->color_target);
+	const float *tint = pass->tint;
+	glUniform3f(shader->tint, to_pq ? tint[0] : 1, to_pq ? tint[1] : 1, to_pq ? tint[2] : 1);
 }
 
 void fx_render_pass_add_texture(struct fx_gles_render_pass *pass,
@@ -1418,6 +1422,7 @@ struct fx_gles_render_pass *fx_begin_buffer_pass(struct fx_framebuffer *buffer,
 	pixman_region32_init(&pass->blur_padding_region);
 	pass->has_blur = false;
 	pass->sdr_white = FX_DEFAULT_SDR_WHITE;
+	pass->tint[0] = pass->tint[1] = pass->tint[2] = 1;
 	pixman_region32_init(&pass->pq_damage);
 
 	matrix_projection(pass->projection_matrix, wlr_buffer->width, wlr_buffer->height,

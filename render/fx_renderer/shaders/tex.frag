@@ -35,6 +35,7 @@ uniform bool source_pq; // else gamma 2.2
 uniform float source_scale; // of linear light, to the target's unit
 uniform mat3 source_matrix; // to the target's primaries
 uniform int color_target; // enum fx_color_target
+uniform vec3 tint; // of the gamma 2.2 encoding
 
 #if EFFECTS
 uniform vec2 size;
@@ -101,7 +102,7 @@ vec4 to_target(vec4 color) {
 		return color;
 	}
 	vec3 rgb = color.rgb / color.a;
-	rgb = source_pq ? pq_to_linear(rgb) : signed_pow(rgb, 2.2);
+	rgb = source_pq ? pq_to_linear(rgb) : signed_pow(rgb * tint, 2.2);
 	rgb = source_matrix * (rgb * source_scale);
 	if (color_target == 2) { // FX_COLOR_TARGET_PQ
 		rgb = linear_to_pq(rgb);

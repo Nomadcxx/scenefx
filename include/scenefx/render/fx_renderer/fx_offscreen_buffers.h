@@ -30,6 +30,7 @@ struct fx_offscreen_buffers {
 	struct fx_framebuffer *hdr_buffer;
 	bool hdr; // whether the last state built was for PQ
 	float sdr_white; // cd/m², or 0 for the default
+	float tint[3]; // of a night light, while hdr is set
 	struct wlr_output *output;
 };
 

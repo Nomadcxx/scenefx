@@ -27,6 +27,7 @@ struct fx_gles_render_pass *fx_begin_buffer_pass(struct fx_framebuffer *buffer,
  * the whole buffer where the floating-point one is new.
  */
 bool fx_render_pass_begin_hdr(struct wlr_render_pass *render_pass,
-	struct wlr_output *output, float sdr_white, pixman_region32_t *damage);
+	struct wlr_output *output, float sdr_white,
+	const float tint[static 3], pixman_region32_t *damage);
 
 #endif

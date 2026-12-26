@@ -320,6 +320,53 @@ static pixman_region32_t create_corner_location_region(struct fx_corner_radii co
 	return corner_region;
 }
 
+// An addon rather than a field: struct wlr_scene_node keeps its layout, so code
+// built against the stock headers still works.
+struct scene_node_clip {
+	struct wlr_addon addon;
+	struct wlr_box box; // layout coordinates
+};
+
+static void scene_node_clip_destroy(struct wlr_addon *addon) {
+	struct scene_node_clip *clip = wl_container_of(addon, clip, addon);
+	wlr_addon_finish(&clip->addon);
+	free(clip);
+}
+
+static const struct wlr_addon_interface scene_node_clip_impl = {
+	.name = "scene_node_clip",
+	.destroy = scene_node_clip_destroy,
+};
+
+static struct scene_node_clip *scene_node_clip_try_get(struct wlr_scene_node *node) {
+	struct wlr_addon *addon = wlr_addon_find(&node->addons,
+		&scene_node_clip_impl, &scene_node_clip_impl);
+	if (addon == NULL) {
+		return NULL;
+	}
+	struct scene_node_clip *clip = wl_container_of(addon, clip, addon);
+	return clip;
+}
+
+// Intersects the clips of the node and its ancestors. Returns false if there
+// are none. An empty box clips everything.
+static bool scene_node_get_clip_box(struct wlr_scene_node *node, struct wlr_box *box) {
+	bool clipped = false;
+	while (node != NULL) {
+		struct scene_node_clip *clip = scene_node_clip_try_get(node);
+		if (clip != NULL) {
+			if (!clipped) {
+				*box = clip->box;
+			} else if (!wlr_box_intersection(box, box, &clip->box)) {
+				*box = (struct wlr_box){0};
+			}
+			clipped = true;
+		}
+		node = node->parent != NULL ? &node->parent->node : NULL;
+	}
+	return clipped;
+}
+
 static void scene_node_opaque_region(struct wlr_scene_node *node, int x, int y,
 		pixman_region32_t *opaque) {
 	int width, height;
@@ -696,10 +743,21 @@ static bool scene_node_update_iterator(struct wlr_scene_node *node,
 	pixman_region32_intersect_rect(&node->visible, &node->visible,
 		lx, ly, box.width, box.height);
 
+	struct wlr_box clip;
+	bool clipped = scene_node_get_clip_box(node, &clip);
+	if (clipped) {
+		pixman_region32_intersect_rect(&node->visible, &node->visible,
+			clip.x, clip.y, clip.width, clip.height);
+	}
+
 	if (data->calculate_visibility) {
 		pixman_region32_t opaque;
 		pixman_region32_init(&opaque);
 		scene_node_opaque_region(node, lx, ly, &opaque);
+		if (clipped) {
+			pixman_region32_intersect_rect(&opaque, &opaque,
+				clip.x, clip.y, clip.width, clip.height);
+		}
 		pixman_region32_subtract(data->visible, data->visible, &opaque);
 		pixman_region32_fini(&opaque);
 	}
@@ -1752,6 +1810,32 @@ void wlr_scene_node_set_position(struct wlr_scene_node *node, int x, int y) {
 	scene_node_update(node, NULL);
 }
 
+void wlr_scene_node_set_clip_box(struct wlr_scene_node *node,
+		const struct wlr_box *box) {
+	struct scene_node_clip *clip = scene_node_clip_try_get(node);
+	if (wlr_box_empty(box)) {
+		if (clip == NULL) {
+			return;
+		}
+		scene_node_clip_destroy(&clip->addon);
+	} else if (clip != NULL) {
+		if (wlr_box_equal(&clip->box, box)) {
+			return;
+		}
+		clip->box = *box;
+	} else {
+		clip = calloc(1, sizeof(*clip));
+		if (clip == NULL) {
+			wlr_log(WLR_ERROR, "Allocation failed");
+			return;
+		}
+		clip->box = *box;
+		wlr_addon_init(&clip->addon, &node->addons, &scene_node_clip_impl, &scene_node_clip_impl);
+	}
+
+	scene_node_update(node, NULL);
+}
+
 void wlr_scene_node_place_above(struct wlr_scene_node *node,
 		struct wlr_scene_node *sibling) {
 	assert(node != sibling);
@@ -1886,6 +1970,12 @@ static bool scene_node_at_iterator(struct wlr_scene_node *node,
 
 	double rx = at_data->lx - lx;
 	double ry = at_data->ly - ly;
+
+	struct wlr_box clip;
+	if (scene_node_get_clip_box(node, &clip) &&
+			!wlr_box_contains_point(&clip, at_data->lx, at_data->ly)) {
+		return false;
+	}
 
 	if (node->type == WLR_SCENE_NODE_BUFFER) {
 		struct wlr_scene_buffer *scene_buffer = wlr_scene_buffer_from_node(node);
@@ -2761,6 +2851,13 @@ static enum scene_direct_scanout_result scene_entry_try_direct_scanout(
 
 	struct wlr_scene_buffer *buffer = wlr_scene_buffer_from_node(node);
 	if (buffer->buffer == NULL) {
+		return SCANOUT_INELIGIBLE;
+	}
+
+	// Scanout shows the whole buffer, so a clip may not cut into the output
+	struct wlr_box clip;
+	if (scene_node_get_clip_box(node, &clip) &&
+			!wlr_box_contains_box(&clip, &data->logical)) {
 		return SCANOUT_INELIGIBLE;
 	}
 

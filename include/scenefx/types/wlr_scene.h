@@ -356,6 +356,16 @@ void wlr_scene_node_set_enabled(struct wlr_scene_node *node, bool enabled);
  */
 void wlr_scene_node_set_position(struct wlr_scene_node *node, int x, int y);
 /**
+ * Keep the node and its children inside a box: what lies outside it is neither
+ * drawn nor hit by wlr_scene_node_at(). The box is in layout coordinates and
+ * does not move with the node. NULL or an empty box removes the clip.
+ *
+ * Several outputs share one scene, so this is how a node that sticks out of its
+ * output stays off the next one.
+ */
+void wlr_scene_node_set_clip_box(struct wlr_scene_node *node,
+	const struct wlr_box *box);
+/**
  * Move the node right above the specified sibling.
  * Asserts that node and sibling are distinct and share the same parent.
  */

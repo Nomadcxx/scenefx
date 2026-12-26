@@ -27,6 +27,14 @@ uniform sampler2D tex;
 
 uniform float alpha;
 
+// Set for a texture that is not SDR. It is converted to the encoding that SDR
+// is blended in, extended past 1.0 (SDR white) and below 0.0 (outside sRGB).
+uniform bool convert_color;
+uniform bool source_pq; // else gamma 2.2
+uniform float source_scale; // of linear light, so that SDR white is 1.0
+uniform mat3 source_matrix; // to sRGB primaries
+uniform bool sdr_target;
+
 #if EFFECTS
 uniform vec2 size;
 uniform vec2 position;
@@ -53,6 +61,39 @@ vec4 sample_texture() {
 #elif SOURCE == SOURCE_TEXTURE_RGBX
 	return vec4(texture(tex, v_texcoord).rgb, 1.0);
 #endif
+}
+
+vec3 pq_to_linear(vec3 color) {
+	const float c1 = 0.8359375;
+	const float c2 = 18.8515625;
+	const float c3 = 18.6875;
+	vec3 power = pow(clamp(color, 0.0, 1.0), vec3(1.0 / 78.84375));
+	return pow(max(power - c1, 0.0) / (c2 - c3 * power), vec3(1.0 / 0.1593017578125));
+}
+
+// Keeps what is below the knee and rolls highlights off towards SDR white. The
+// channels are scaled together, which keeps the hue. From Umbriel (MIT).
+vec3 roll_off(vec3 color) {
+	const float knee = 0.8;
+	float peak = max(max(color.r, color.g), color.b);
+	if (peak <= knee) {
+		return color;
+	}
+	float excess = peak - knee;
+	return color * ((knee + excess / (1.0 + excess / (1.0 - knee))) / peak);
+}
+
+vec4 to_blend_space(vec4 color) {
+	if (!convert_color || color.a == 0.0) {
+		return color;
+	}
+	vec3 rgb = color.rgb / color.a;
+	rgb = source_pq ? pq_to_linear(rgb) : pow(max(rgb, 0.0), vec3(2.2));
+	rgb = source_matrix * (rgb * source_scale);
+	if (sdr_target) {
+		rgb = max(roll_off(rgb), 0.0);
+	}
+	return vec4(sign(rgb) * pow(abs(rgb), vec3(1.0 / 2.2)) * color.a, color.a);
 }
 
 #if EFFECTS
@@ -83,9 +124,9 @@ void main() {
 		clip_radius_bottom_right
 	);
 
-	fragColor = sample_texture() * alpha * quad_corner_alpha * clip_corner_alpha;
+	fragColor = to_blend_space(sample_texture()) * alpha * quad_corner_alpha * clip_corner_alpha;
 #else
-	fragColor = sample_texture() * alpha;
+	fragColor = to_blend_space(sample_texture()) * alpha;
 #endif
 
 	if (discard_transparent && fragColor.a == 0.0) {

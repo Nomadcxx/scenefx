@@ -348,6 +348,32 @@ static bool apply_clip_region(pixman_region32_t *clip_region,
 	return false;
 }
 
+// SDR white when the target is SDR: the reference white PQ content assumes.
+#define SDR_REFERENCE_WHITE 203.0f
+
+// Converts a texture that is not SDR to the encoding SDR is blended in.
+static void set_color_uniforms(const struct tex_shader *shader,
+		const struct wlr_render_texture_options *options) {
+	struct wlr_color_primaries srgb;
+	wlr_color_primaries_from_named(&srgb, WLR_COLOR_NAMED_PRIMARIES_SRGB);
+	bool pq = options->transfer_function == WLR_COLOR_TRANSFER_FUNCTION_ST2084_PQ;
+	bool wide = options->primaries != NULL &&
+		memcmp(options->primaries, &srgb, sizeof(srgb)) != 0;
+
+	glUniform1i(shader->convert_color, pq || wide);
+	if (!pq && !wide) {
+		return;
+	}
+
+	float matrix[9];
+	wlr_color_primaries_transform_absolute_colorimetric(
+		options->primaries != NULL ? options->primaries : &srgb, &srgb, matrix);
+	glUniform1i(shader->source_pq, pq);
+	glUniform1f(shader->source_scale, pq ? 10000.0f / SDR_REFERENCE_WHITE : 1.0f);
+	glUniformMatrix3fv(shader->source_matrix, 1, GL_TRUE, matrix);
+	glUniform1i(shader->sdr_target, true);
+}
+
 void fx_render_pass_add_texture(struct fx_gles_render_pass *pass,
 		const struct fx_render_texture_options *fx_options) {
 	const struct wlr_render_texture_options *options = &fx_options->base;
@@ -476,6 +502,7 @@ void fx_render_pass_add_texture(struct fx_gles_render_pass *pass,
 	glUniform1f(shader->alpha, alpha);
 
 	glUniform1f(shader->discard_transparent, fx_options->discard_transparent);
+	set_color_uniforms(shader, options);
 
 	if (use_effects) {
 		struct fx_corner_fradii corners = fx_options->corners;

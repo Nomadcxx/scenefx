@@ -242,8 +242,8 @@ bool link_quad_grad_round_program(struct quad_grad_round_shader *shader, int max
 
 bool link_tex_program(struct tex_shader *shader, enum fx_tex_shader_source source,
 		bool effects) {
-	GLchar frag_src_part[4096];
-	GLchar frag_src[8192];
+	GLchar frag_src_part[8192];
+	GLchar frag_src[12288];
 	snprintf(frag_src_part, sizeof(frag_src_part),
 		tex_frag_src, source, effects);
 	snprintf(frag_src, sizeof(frag_src),
@@ -262,6 +262,12 @@ bool link_tex_program(struct tex_shader *shader, enum fx_tex_shader_source sourc
 	shader->tex_proj = glGetUniformLocation(prog, "tex_proj");
 
 	shader->discard_transparent = glGetUniformLocation(prog, "discard_transparent");
+
+	shader->convert_color = glGetUniformLocation(prog, "convert_color");
+	shader->source_pq = glGetUniformLocation(prog, "source_pq");
+	shader->source_scale = glGetUniformLocation(prog, "source_scale");
+	shader->source_matrix = glGetUniformLocation(prog, "source_matrix");
+	shader->sdr_target = glGetUniformLocation(prog, "sdr_target");
 
 	if (!effects) {
 		return true;

@@ -424,7 +424,9 @@ static void set_color_uniforms(const struct fx_gles_render_pass *pass,
 	glUniform1f(shader->source_scale, (pq ? 10000.0f : pass->sdr_white) /
 		(to_pq ? 10000.0f : pass->sdr_white));
 	glUniformMatrix3fv(shader->source_matrix, 1, GL_TRUE, matrix);
-	glUniform1i(shader->color_target, pass->color_target);
+	// In a picture of an HDR output, highlights roll off as on an SDR one
+	bool capture = pass->final_buffer != NULL && pass->final_target == FX_COLOR_TARGET_SDR;
+	glUniform1i(shader->color_target, capture ? FX_COLOR_TARGET_SDR : pass->color_target);
 	const float *tint = pass->tint;
 	glUniform3f(shader->tint, to_pq ? tint[0] : 1, to_pq ? tint[1] : 1, to_pq ? tint[2] : 1);
 }

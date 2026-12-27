@@ -321,6 +321,35 @@ static bool test_capture(struct fixture *f) {
 	return ok;
 }
 
+// Highlights roll off in a picture as they do on an SDR output, not clipped.
+static bool test_capture_highlights(struct fixture *f) {
+	struct screen sdr, screen;
+	if (!screen_init(&sdr, f) || !screen_init(&screen, f)) {
+		return false;
+	}
+	add_pq_window(&sdr, 700);
+	add_pq_window(&screen, 700);
+	struct wlr_buffer *want = screen_draw(&sdr, false);
+	struct wlr_buffer *shown = screen_draw(&screen, true);
+	struct wlr_swapchain *own = wlr_swapchain_create(f->allocator, SIZE, SIZE,
+		&screen.swapchain->format);
+	struct wlr_output_state state;
+	wlr_output_state_init(&state);
+	bool ok = wlr_scene_output_build_capture(screen.scene_output, &state,
+		&(struct wlr_scene_output_state_options){ .swapchain = own }) &&
+		state.buffer != NULL && similar_pixels(f, state.buffer, want, 2);
+	if (!ok) {
+		fprintf(stderr, "FAIL capture: highlights differ from an SDR output\n");
+	}
+	wlr_output_state_finish(&state);
+	wlr_swapchain_destroy(own);
+	wlr_buffer_unlock(want);
+	wlr_buffer_unlock(shown);
+	screen_finish(&sdr);
+	screen_finish(&screen);
+	return ok;
+}
+
 // The pointer has a plane of its own, drawn as wlroots does it.
 static bool test_pointer(struct fixture *f) {
 	float matrix[9] = {0};
@@ -446,6 +475,7 @@ int main(void) {
 	ok &= test_partial_redraw(&f);
 	ok &= test_back_to_sdr(&f);
 	ok &= test_capture(&f);
+	ok &= test_capture_highlights(&f);
 	ok &= test_pointer(&f);
 	ok &= test_tint(&f);
 	fixture_finish(&f);

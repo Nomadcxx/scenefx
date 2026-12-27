@@ -910,6 +910,14 @@ bool wlr_scene_output_build_state(struct wlr_scene_output *scene_output,
 	struct wlr_output_state *state, const struct wlr_scene_output_state_options *options);
 
 /**
+ * Like wlr_scene_output_build_state(), for a picture of the output that is not
+ * going to be shown on it: always SDR, and without the output's HDR state being
+ * reset for it. `state` has no image description.
+ */
+bool wlr_scene_output_build_capture(struct wlr_scene_output *scene_output,
+	struct wlr_output_state *state, const struct wlr_scene_output_state_options *options);
+
+/**
  * Retrieve the duration in nanoseconds between the last wlr_scene_output_commit() call and the end
  * of its operations, including those on the GPU that may have finished after the call returned.
  *

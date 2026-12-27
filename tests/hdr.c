@@ -200,7 +200,8 @@ static bool test_partial_redraw(struct fixture *f) {
 	return ok;
 }
 
-static bool same_pixels(struct fixture *f, struct wlr_buffer *a, struct wlr_buffer *b) {
+// Whether no channel of a pixel differs by more than `by` of 1023.
+static bool similar_pixels(struct fixture *f, struct wlr_buffer *a, struct wlr_buffer *b, int by) {
 	static uint32_t pixels[2][SIZE * SIZE];
 	struct wlr_buffer *buffers[] = {a, b};
 	for (int i = 0; i < 2; i++) {
@@ -211,7 +212,18 @@ static bool same_pixels(struct fixture *f, struct wlr_buffer *a, struct wlr_buff
 		}
 		wlr_texture_destroy(texture);
 	}
-	return memcmp(pixels[0], pixels[1], sizeof(pixels[0])) == 0;
+	for (int i = 0; i < SIZE * SIZE; i++) {
+		for (int shift = 0; shift < 30; shift += 10) {
+			if (abs((int)(pixels[0][i] >> shift & 1023) - (int)(pixels[1][i] >> shift & 1023)) > by) {
+				return false;
+			}
+		}
+	}
+	return true;
+}
+
+static bool same_pixels(struct fixture *f, struct wlr_buffer *a, struct wlr_buffer *b) {
+	return similar_pixels(f, a, b, 0);
 }
 
 static void add_desktop(struct screen *s) {
@@ -252,6 +264,60 @@ static bool test_back_to_sdr(struct fixture *f) {
 	wlr_buffer_unlock(want);
 	screen_finish(&before);
 	screen_finish(&after);
+	return ok;
+}
+
+// A picture taken of an HDR output is the SDR desktop, and costs the output
+// nothing: no redraw, and none of its buffers.
+// Its blur is done in floating point rather than in eight bits, which makes up
+// to two steps of the latter.
+static bool test_capture(struct fixture *f) {
+	struct screen sdr, screen;
+	if (!screen_init(&sdr, f) || !screen_init(&screen, f)) {
+		return false;
+	}
+	add_desktop(&sdr);
+	add_desktop(&screen);
+	struct wlr_buffer *want = screen_draw(&sdr, false);
+	wlr_scene_output_set_sdr_white(screen.scene_output, 300);
+	struct wlr_buffer *before = screen_draw(&screen, true);
+	struct fx_offscreen_buffers *fbos = fx_offscreen_buffers_try_get(screen.output);
+	struct fx_framebuffer *composited = fbos->hdr_buffer;
+	struct fx_framebuffer *blurred = fbos->optimized_blur_buffer;
+
+	bool ok = true;
+	for (int i = 0; i < 2; i++) {
+		struct wlr_swapchain *own = wlr_swapchain_create(f->allocator, SIZE, SIZE,
+			&screen.swapchain->format);
+		struct wlr_output_state state;
+		wlr_output_state_init(&state);
+		bool built = wlr_scene_output_build_capture(screen.scene_output, &state,
+			&(struct wlr_scene_output_state_options){ .swapchain = own });
+		if (!built || state.buffer == NULL || !similar_pixels(f, state.buffer, want, 8)) {
+			fprintf(stderr, "FAIL capture %d: not the SDR desktop\n", i);
+			ok = false;
+		}
+		wlr_output_state_finish(&state);
+		wlr_swapchain_destroy(own);
+		if (pixman_region32_not_empty(&screen.scene_output->damage_ring.current)) {
+			fprintf(stderr, "FAIL capture %d: the output has to be drawn again\n", i);
+			ok = false;
+		}
+		if (fbos->hdr_buffer != composited || fbos->optimized_blur_buffer != blurred) {
+			fprintf(stderr, "FAIL capture %d: the output lost its buffers\n", i);
+			ok = false;
+		}
+	}
+	struct wlr_buffer *after = screen_draw(&screen, true);
+	if (before == NULL || after == NULL || !same_pixels(f, before, after)) {
+		fprintf(stderr, "FAIL capture: the output differs after it\n");
+		ok = false;
+	}
+	wlr_buffer_unlock(want);
+	wlr_buffer_unlock(before);
+	wlr_buffer_unlock(after);
+	screen_finish(&sdr);
+	screen_finish(&screen);
 	return ok;
 }
 
@@ -379,6 +445,7 @@ int main(void) {
 	ok &= test_blur_keeps_highlights(&f);
 	ok &= test_partial_redraw(&f);
 	ok &= test_back_to_sdr(&f);
+	ok &= test_capture(&f);
 	ok &= test_pointer(&f);
 	ok &= test_tint(&f);
 	fixture_finish(&f);

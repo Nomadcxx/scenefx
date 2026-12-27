@@ -2652,6 +2652,9 @@ static bool scene_output_update_hdr(struct wlr_scene_output *scene_output,
 	if (fbos == NULL) {
 		return hdr;
 	}
+	if (fbos->capture) {
+		return true;
+	}
 	if (hdr) {
 		// The hardware would apply a gamma table to PQ, so its effect goes into
 		// the conversion instead: what it does to white, for each channel. That
@@ -3151,6 +3154,22 @@ static bool apply_blur_region(struct wlr_scene_node *node, struct blur_data *blu
 	pixman_region32_fini(&expanded_damage);
 	pixman_region32_fini(&node_visible_region);
 	return should_compensate_blur;
+}
+
+bool wlr_scene_output_build_capture(struct wlr_scene_output *scene_output,
+		struct wlr_output_state *state, const struct wlr_scene_output_state_options *options) {
+	struct fx_offscreen_buffers *fbos = fx_offscreen_buffers_try_get(scene_output->output);
+	if (fbos == NULL || !fbos->hdr) {
+		return wlr_scene_output_build_state(scene_output, state, options);
+	}
+	fbos->capture = true;
+	bool ok = wlr_scene_output_build_state(scene_output, state, options);
+	// The buffers are gone when they could not be made.
+	fbos = fx_offscreen_buffers_try_get(scene_output->output);
+	if (fbos != NULL) {
+		fbos->capture = false;
+	}
+	return ok;
 }
 
 bool wlr_scene_output_commit(struct wlr_scene_output *scene_output,

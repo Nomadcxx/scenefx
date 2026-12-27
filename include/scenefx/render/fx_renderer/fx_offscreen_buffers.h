@@ -29,6 +29,9 @@ struct fx_offscreen_buffers {
 	// conversion to PQ. NULL while the output is SDR.
 	struct fx_framebuffer *hdr_buffer;
 	bool hdr; // whether the last state built was for PQ
+	// While a picture of an output in HDR is taken: it is composited like the
+	// output's own frames, but ends up in SDR.
+	bool capture;
 	float sdr_white; // cd/m², or 0 for the default
 	float tint[3]; // of a night light, while hdr is set
 	struct wlr_output *output;

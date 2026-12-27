@@ -35,10 +35,11 @@ struct fx_gles_render_pass {
 	enum fx_color_target color_target;
 	float sdr_white; // cd/m²
 	float tint[3]; // applied on the way to PQ
-	// Where the result goes in PQ once it is composited in `buffer`, and what
-	// part of it changed. NULL unless fx_render_pass_begin_hdr was called.
-	struct fx_framebuffer *pq_buffer;
-	pixman_region32_t pq_damage;
+	// Where the result goes once it is composited in `buffer`, in what, and
+	// which part of it changed. NULL unless fx_render_pass_begin_hdr was called.
+	struct fx_framebuffer *final_buffer;
+	enum fx_color_target final_target;
+	pixman_region32_t final_damage;
 };
 
 struct fx_gradient {

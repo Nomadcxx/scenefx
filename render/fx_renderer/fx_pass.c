@@ -130,23 +130,25 @@ bool fx_render_pass_begin_hdr(struct wlr_render_pass *render_pass,
 		pixman_region32_union_rect(damage, damage, 0, 0, target->width, target->height);
 	}
 
-	pass->pq_buffer = pass->buffer;
+	pass->final_buffer = pass->buffer;
 	pass->buffer = fbos->hdr_buffer;
 	pass->color_target = FX_COLOR_TARGET_BLEND;
+	// Without a conversion, the buffer's format cuts off what SDR cannot show.
+	pass->final_target = fbos->capture ? FX_COLOR_TARGET_SDR : FX_COLOR_TARGET_PQ;
 	pass->sdr_white = sdr_white;
 	memcpy(pass->tint, tint, sizeof(pass->tint));
-	pixman_region32_copy(&pass->pq_damage, damage);
+	pixman_region32_copy(&pass->final_damage, damage);
 	fx_framebuffer_bind(pass->buffer);
 	return true;
 }
 
 // Writes what was composited to the real buffer.
-static void render_pass_convert_to_pq(struct fx_gles_render_pass *pass) {
+static void render_pass_convert(struct fx_gles_render_pass *pass) {
 	struct fx_framebuffer *composited = pass->buffer;
-	pass->buffer = pass->pq_buffer;
-	pass->pq_buffer = NULL;
-	pass->color_target = FX_COLOR_TARGET_PQ;
-	fx_render_pass_read_to_buffer(pass, &pass->pq_damage, pass->buffer, composited);
+	pass->buffer = pass->final_buffer;
+	pass->final_buffer = NULL;
+	pass->color_target = pass->final_target;
+	fx_render_pass_read_to_buffer(pass, &pass->final_damage, pass->buffer, composited);
 }
 
 static bool render_pass_submit(struct wlr_render_pass *wlr_pass) {
@@ -158,8 +160,8 @@ static bool render_pass_submit(struct wlr_render_pass *wlr_pass) {
 	TRACY_BOTH_ZONES_START(pass->buffer->renderer);
 	push_fx_debug(renderer);
 
-	if (pass->pq_buffer != NULL) {
-		render_pass_convert_to_pq(pass);
+	if (pass->final_buffer != NULL) {
+		render_pass_convert(pass);
 	}
 
 	if (timer) {
@@ -211,7 +213,7 @@ out:
 
 	pass->fx_offscreen_buffers = NULL;
 	pixman_region32_fini(&pass->blur_padding_region);
-	pixman_region32_fini(&pass->pq_damage);
+	pixman_region32_fini(&pass->final_damage);
 
 	free(pass);
 
@@ -1423,7 +1425,7 @@ struct fx_gles_render_pass *fx_begin_buffer_pass(struct fx_framebuffer *buffer,
 	pass->has_blur = false;
 	pass->sdr_white = FX_DEFAULT_SDR_WHITE;
 	pass->tint[0] = pass->tint[1] = pass->tint[2] = 1;
-	pixman_region32_init(&pass->pq_damage);
+	pixman_region32_init(&pass->final_damage);
 
 	matrix_projection(pass->projection_matrix, wlr_buffer->width, wlr_buffer->height,
 		WL_OUTPUT_TRANSFORM_FLIPPED_180);

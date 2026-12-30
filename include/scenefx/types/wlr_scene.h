@@ -167,6 +167,10 @@ struct wlr_scene_shadow {
 	float blur_sigma;
 
 	struct clipped_region clipped_region;
+
+	// What is drawn. At the end, so that programs built against SceneFX
+	// without it still find the rest.
+	struct fx_corner_radii corners;
 };
 
 struct wlr_scene_blur {
@@ -182,6 +186,9 @@ struct wlr_scene_blur {
 	bool should_only_blur_bottom_layer;
 
 	struct linked_node transparency_mask_source;
+
+	// Negative for the scene's. At the end, as in struct wlr_scene_shadow.
+	float noise, saturation;
 };
 
 /** A scene-graph node telling SceneFX to render the optimized blur */
@@ -600,6 +607,11 @@ void wlr_scene_shadow_set_size(struct wlr_scene_shadow *shadow, int width, int h
 void wlr_scene_shadow_set_corner_radius(struct wlr_scene_shadow *shadow, int corner_radius);
 
 /**
+ * Change the radius of each corner of an existing shadow node.
+ */
+void wlr_scene_shadow_set_corner_radii(struct wlr_scene_shadow *shadow, struct fx_corner_radii corners);
+
+/**
  * Change the blur_sigma of an existing shadow node.
  */
 void wlr_scene_shadow_set_blur_sigma(struct wlr_scene_shadow *shadow, float blur_sigma);
@@ -679,6 +691,15 @@ void wlr_scene_blur_set_alpha(struct wlr_scene_blur *blur, float alpha);
  * fade-out effect.
  */
 void wlr_scene_blur_set_strength(struct wlr_scene_blur *blur, float strength);
+
+/**
+ * Sets the noise and saturation of this blur alone. A negative value takes the
+ * scene's, which is the default.
+ *
+ * A blur of only the bottom layer is then blurred anew in each frame that
+ * draws it, instead of taken from the optimized blur.
+ */
+void wlr_scene_blur_set_effects(struct wlr_scene_blur *blur, float noise, float saturation);
 
 /**
  * Sets the region where to clip the blur.

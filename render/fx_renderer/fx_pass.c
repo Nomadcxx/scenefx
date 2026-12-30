@@ -898,7 +898,7 @@ void fx_render_pass_add_box_shadow(struct fx_gles_render_pass *pass,
 	glUniform1f(renderer->shaders.box_shadow.blur_sigma, options->blur_sigma);
 	glUniform2f(renderer->shaders.box_shadow.size, box.width, box.height);
 	glUniform2f(renderer->shaders.box_shadow.position, box.x, box.y);
-	glUniform1f(renderer->shaders.box_shadow.corner_radius, options->corner_radius);
+	uniform_corner_radii_set(&renderer->shaders.box_shadow.radius, &options->corners);
 
 	uniform_corner_radii_set(&renderer->shaders.box_shadow.clip_radius, &clipped_region_corners);
 
@@ -1195,15 +1195,16 @@ void fx_render_pass_add_blur(struct fx_gles_render_pass *pass,
 	TRACY_BOTH_ZONES_START(renderer);
 	push_fx_debug(renderer);
 
-	const bool has_strength = fx_options->blur_strength < 1.0;
+	// The optimized blur has the strength and the effects of the scene
+	const bool own_blur = fx_options->blur_strength < 1.0 || fx_options->own_effects;
 	struct fx_framebuffer *buffer = pass->fx_offscreen_buffers->optimized_blur_buffer;
 	TRACY_ZONE_TEXT_f("Use Optimized Blur: %d", fx_options->use_optimized_blur);
 	TRACY_ZONE_TEXT_f("Optimized Blur Successfully Used: %d",
 			buffer && fx_options->use_optimized_blur);
-	if (!fx_options->use_optimized_blur || has_strength) {
+	if (!fx_options->use_optimized_blur || own_blur) {
 		// Render the blur into its own buffer
 		struct fx_render_blur_pass_options blur_options = *fx_options;
-		if (fx_options->use_optimized_blur && has_strength) {
+		if (fx_options->use_optimized_blur && own_blur) {
 			// Re-blur the saved non-blurred version of the optimized blur.
 			// Isn't as efficient as just using the optimized blur buffer
 			blur_options.current_buffer = pass->fx_offscreen_buffers->optimized_no_blur_buffer;

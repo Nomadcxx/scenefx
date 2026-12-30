@@ -93,7 +93,7 @@ struct fx_render_box_shadow_options {
 	const pixman_region32_t *clip;
 
 	float blur_sigma;
-	int corner_radius;
+	struct fx_corner_fradii corners;
 	struct wlr_render_color color;
 };
 
@@ -103,6 +103,8 @@ struct fx_render_blur_pass_options {
 	struct blur_data *blur_data;
 	bool use_optimized_blur;
 	bool ignore_transparent;
+	// blur_data has effects that the optimized blur has not
+	bool own_effects;
 	float blur_strength;
 	struct fx_corner_fradii corners;
 	struct clipped_fregion clipped_region;

@@ -1058,6 +1058,10 @@ void wlr_scene_rect_set_clipped_region(struct wlr_scene_rect *rect,
 	scene_node_update(&rect->node, NULL);
 }
 
+static bool scene_blur_has_own_effects(const struct wlr_scene_blur *blur) {
+	return blur->noise >= 0 || blur->saturation >= 0;
+}
+
 struct wlr_scene_shadow *wlr_scene_shadow_create(struct wlr_scene_tree *parent,
 		int width, int height, int corner_radius, float blur_sigma,
 		const float color [static 4]) {
@@ -1071,6 +1075,7 @@ struct wlr_scene_shadow *wlr_scene_shadow_create(struct wlr_scene_tree *parent,
 	scene_shadow->width = width;
 	scene_shadow->height = height;
 	scene_shadow->corner_radius = corner_radius;
+	scene_shadow->corners = corner_radii_all(corner_radius);
 	scene_shadow->blur_sigma = blur_sigma;
 	memcpy(scene_shadow->color, color, sizeof(scene_shadow->color));
 	scene_shadow->clipped_region = clipped_region_get_default();
@@ -1091,11 +1096,16 @@ void wlr_scene_shadow_set_size(struct wlr_scene_shadow *shadow, int width, int h
 }
 
 void wlr_scene_shadow_set_corner_radius(struct wlr_scene_shadow *shadow, int corner_radius) {
-	if (shadow->corner_radius == corner_radius) {
+	wlr_scene_shadow_set_corner_radii(shadow, corner_radii_all(corner_radius));
+}
+
+void wlr_scene_shadow_set_corner_radii(struct wlr_scene_shadow *shadow, struct fx_corner_radii corners) {
+	if (fx_corner_radii_eq(shadow->corners, corners)) {
 		return;
 	}
 
-	shadow->corner_radius = corner_radius;
+	shadow->corner_radius = corners.top_left;
+	shadow->corners = corners;
 	scene_node_update(&shadow->node, NULL);
 }
 
@@ -1152,6 +1162,8 @@ struct wlr_scene_blur *wlr_scene_blur_create(struct wlr_scene_tree *parent,
 
 	blur->alpha = 1.0f;
 	blur->strength = 1.0f;
+	blur->noise = -1.0f;
+	blur->saturation = -1.0f;
 	blur->clipped_region = (struct clipped_region){0};
 	blur->corners = corner_radii_all(0);
 	blur->should_only_blur_bottom_layer = false;
@@ -1244,6 +1256,16 @@ void wlr_scene_blur_set_strength(struct wlr_scene_blur *blur, float strength) {
 	}
 
 	blur->strength = strength;
+	scene_node_update(&blur->node, NULL);
+}
+
+void wlr_scene_blur_set_effects(struct wlr_scene_blur *blur, float noise, float saturation) {
+	if (blur->noise == noise && blur->saturation == saturation) {
+		return;
+	}
+
+	blur->noise = noise;
+	blur->saturation = saturation;
 	scene_node_update(&blur->node, NULL);
 }
 
@@ -2232,6 +2254,9 @@ static void scene_entry_render(struct render_list_entry *entry, const struct ren
 		transform_output_box(&shadow_clipped_region_box, data);
 		fx_corner_radii_transform(node_transform, &shadow_clipped_corners);
 
+		struct fx_corner_radii shadow_corners = scene_shadow->corners;
+		fx_corner_radii_transform(node_transform, &shadow_corners);
+
 		struct fx_render_box_shadow_options shadow_options = {
 			.box = dst_box,
 			.clipped_region = {
@@ -2239,7 +2264,7 @@ static void scene_entry_render(struct render_list_entry *entry, const struct ren
 				.corners = fx_corner_radii_scale(shadow_clipped_corners, data->scale),
 			},
 			.blur_sigma = scene_shadow->blur_sigma,
-			.corner_radius = scene_shadow->corner_radius * data->scale,
+			.corners = fx_corner_radii_scale(shadow_corners, data->scale),
 			.color = {
 				.r = scene_shadow->color[0],
 				.g = scene_shadow->color[1],
@@ -2297,6 +2322,14 @@ static void scene_entry_render(struct render_list_entry *entry, const struct ren
 			mask_src_box = mask->src_box;
 		}
 
+		struct blur_data blur_data = scene->blur_data;
+		if (blur->noise >= 0) {
+			blur_data.noise = blur->noise;
+		}
+		if (blur->saturation >= 0) {
+			blur_data.saturation = blur->saturation;
+		}
+
 		struct fx_corner_radii blur_corners = blur->corners;
 		fx_corner_radii_transform(node_transform, &blur_corners);
 
@@ -2317,7 +2350,8 @@ static void scene_entry_render(struct render_list_entry *entry, const struct ren
 				.discard_transparent = false,
 			},
 			.use_optimized_blur = blur->should_only_blur_bottom_layer,
-			.blur_data = &scene->blur_data,
+			.blur_data = &blur_data,
+			.own_effects = scene_blur_has_own_effects(blur),
 			.ignore_transparent = mask != NULL,
 			.blur_strength = blur->strength,
 		};
@@ -3090,7 +3124,8 @@ static bool should_blur_node_extend_damage(struct wlr_scene_node *node,
 		struct wlr_scene_blur *blur_node = wlr_scene_blur_from_node(node);
 		// No artifact prevention needed when the whole blur is already
 		// rendered
-		if (blur_node->should_only_blur_bottom_layer && blur_node->strength == 1.0) {
+		if (blur_node->should_only_blur_bottom_layer && blur_node->strength == 1.0 &&
+				!scene_blur_has_own_effects(blur_node)) {
 			fx_pass->has_blur = true;
 			return false;
 		}

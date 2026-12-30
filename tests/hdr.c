@@ -1,77 +1,10 @@
-#include "fixture.h"
+#include "screen.h"
 
 #include <string.h>
-#include <wlr/interfaces/wlr_output.h>
 #include <wlr/render/color.h>
-#include <wlr/render/swapchain.h>
 
 #include "render/color.h"
 #include "scenefx/render/fx_renderer/fx_offscreen_buffers.h"
-#include "scenefx/types/wlr_scene.h"
-
-#define TARGET DRM_FORMAT_ABGR2101010 // NVIDIA cannot read back the one without alpha
-#define READ DRM_FORMAT_ABGR2101010
-
-// One output with a scene. The description of the output is staged and never
-// committed: the headless backend takes none.
-struct screen {
-	struct fixture *f;
-	struct wlr_output *output;
-	struct wlr_scene *scene;
-	struct wlr_scene_output *scene_output;
-	struct wlr_swapchain *swapchain;
-};
-
-static bool screen_init(struct screen *s, struct fixture *f) {
-	*s = (struct screen){ .f = f };
-	s->output = wlr_headless_add_output(f->backend, SIZE, SIZE);
-	const struct wlr_drm_format *format = wlr_drm_format_set_get(
-		f->renderer->impl->get_render_formats(f->renderer), TARGET);
-	if (!wlr_output_init_render(s->output, f->allocator, f->renderer) || format == NULL) {
-		return false;
-	}
-	s->swapchain = wlr_swapchain_create(f->allocator, SIZE, SIZE, format);
-	s->scene = wlr_scene_create();
-	s->scene_output = wlr_scene_output_create(s->scene, s->output);
-	return s->swapchain != NULL && s->scene_output != NULL;
-}
-
-static void screen_finish(struct screen *s) {
-	wlr_scene_node_destroy(&s->scene->tree.node);
-	wlr_swapchain_destroy(s->swapchain);
-	wlr_output_destroy(s->output);
-}
-
-// Draws a frame and returns its buffer, locked.
-static struct wlr_buffer *screen_draw(struct screen *s, bool hdr) {
-	struct wlr_output_state state;
-	wlr_output_state_init(&state);
-	if (hdr) {
-		wlr_output_state_set_image_description(&state, &(struct wlr_output_image_description){
-			.primaries = WLR_COLOR_NAMED_PRIMARIES_BT2020,
-			.transfer_function = WLR_COLOR_TRANSFER_FUNCTION_ST2084_PQ,
-		});
-	}
-	struct wlr_buffer *buffer = NULL;
-	if (wlr_scene_output_build_state(s->scene_output, &state,
-			&(struct wlr_scene_output_state_options){ .swapchain = s->swapchain }) &&
-			state.buffer != NULL) {
-		buffer = wlr_buffer_lock(state.buffer);
-	}
-	wlr_output_state_finish(&state);
-	return buffer;
-}
-
-static bool screen_shows(struct screen *s, bool hdr, const char *what, const int want[static 3]) {
-	int got[3];
-	struct wlr_buffer *buffer = screen_draw(s, hdr);
-	if (buffer == NULL || !read_middle(s->f, buffer, READ, got)) {
-		fprintf(stderr, "FAIL %s: no frame\n", what);
-		return false;
-	}
-	wlr_buffer_unlock(buffer);
-	return near(what, got, want, 2);
-}
 
 struct pixel_buffer {
 	struct wlr_buffer base;
@@ -363,7 +296,7 @@ static bool test_pointer(struct fixture *f) {
 	struct wlr_render_pass *pass = wlr_renderer_begin_buffer_pass(f->renderer, target,
 		&(struct wlr_buffer_pass_options){ .color_transform = transform });
 	wlr_render_pass_add_texture(pass, &(struct wlr_render_texture_options){ .texture = texture });
-	int got[3];
+	int got[3] = { 0 };
 	bool ok = wlr_render_pass_submit(pass) && read_middle(f, target, DRM_FORMAT_ABGR8888, got) &&
 		near("pointer", got, (int[]){148, 148, 148}, 1); // 594 of 1023
 	wlr_texture_destroy(texture);
@@ -411,7 +344,7 @@ static bool test_tint(struct fixture *f) {
 	for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); i++) {
 		const float *t = cases[i].tint;
 		wlr_scene_rect_set_color(want, (float[]){t[0], t[1], t[2], 1});
-		int rgb[3];
+		int rgb[3] = { 0 };
 		struct wlr_buffer *buffer = screen_draw(&plain, true);
 		ok &= buffer != NULL && read_middle(f, buffer, READ, rgb);
 		wlr_buffer_unlock(buffer);

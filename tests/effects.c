@@ -151,6 +151,72 @@ static bool test_buffer_gains_alpha(struct fixture *f) {
 	return ok;
 }
 
+// A square buffer whose neighbouring pixels are black and white.
+static struct wlr_buffer *create_checkers(struct fixture *f, int size) {
+	const struct wlr_drm_format *format = wlr_drm_format_set_get(
+		f->renderer->impl->get_render_formats(f->renderer), DRM_FORMAT_ARGB8888);
+	struct wlr_buffer *buffer = wlr_allocator_create_buffer(f->allocator, size, size, format);
+	struct wlr_render_pass *pass = buffer == NULL ? NULL :
+		wlr_renderer_begin_buffer_pass(f->renderer, buffer, NULL);
+	if (pass == NULL) {
+		return NULL;
+	}
+	for (int i = 0; i < size * size; i++) {
+		float c = (i % size + i / size) % 2;
+		wlr_render_pass_add_rect(pass, &(struct wlr_render_rect_options){
+			.box = { .x = i % size, .y = i / size, .width = 1, .height = 1 },
+			.color = { c, c, c, 1 },
+			.blend_mode = WLR_RENDER_BLEND_MODE_NONE,
+		});
+	}
+	return wlr_render_pass_submit(pass) ? buffer : NULL;
+}
+
+// A window at a fractional scale is drawn pixel for pixel wherever it stands,
+// though rounding makes its box a pixel wider or narrower than its buffer.
+static bool test_fractional_scale_is_sharp(struct fixture *f, enum wl_output_transform turned) {
+	struct screen s;
+	if (!screen_init(&s, f)) {
+		return false;
+	}
+	s.output->scale = 1.5f;
+	s.output->transform = turned;
+	bool ok = true;
+	// 21 and 23 logical pixels are 31.5 and 34.5 real ones: clients draw 32 and 35.
+	for (int size = 21; size <= 23; size += 2) {
+		int real = size * 3 / 2 + 1;
+		struct wlr_buffer *buffer = create_checkers(f, real);
+		if (buffer == NULL) {
+			fprintf(stderr, "FAIL sharp: no buffer\n");
+			ok = false;
+			break;
+		}
+		struct wlr_scene_buffer *window = wlr_scene_buffer_create(&s.scene->tree, buffer);
+		wlr_scene_buffer_set_dest_size(window, size, size);
+		for (int at = 4; at < 8; at++) {
+			wlr_scene_node_set_position(&window->node, at, at);
+			struct wlr_buffer *frame = screen_draw(&s, false);
+			int grey = 0, x0 = at * 3 / 2 + 2;
+			for (int i = 0; frame != NULL && i < 26; i++) {
+				int rgb[3] = { 0 };
+				int x = turned == WL_OUTPUT_TRANSFORM_NORMAL ? x0 + i : SIZE - 1 - x0 - i;
+				if (!pixel_at(&s, frame, x, x, rgb) || (rgb[0] > 60 && rgb[0] < 960)) {
+					grey++;
+				}
+			}
+			if (frame == NULL || grey > 0) {
+				fprintf(stderr, "FAIL sharp: size %d at %d has %d blurred pixels\n", size, at, grey);
+				ok = false;
+			}
+			wlr_buffer_unlock(frame);
+		}
+		wlr_scene_node_destroy(&window->node);
+		wlr_buffer_drop(buffer);
+	}
+	screen_finish(&s);
+	return ok;
+}
+
 int main(void) {
 	struct fixture f;
 	if (!fixture_init(&f)) {
@@ -161,6 +227,8 @@ int main(void) {
 	ok = test_blur_effects(&f, false) && ok;
 	ok = test_blur_effects(&f, true) && ok;
 	ok = test_buffer_gains_alpha(&f) && ok;
+	ok = test_fractional_scale_is_sharp(&f, WL_OUTPUT_TRANSFORM_NORMAL) && ok;
+	ok = test_fractional_scale_is_sharp(&f, WL_OUTPUT_TRANSFORM_180) && ok;
 	fixture_finish(&f);
 	return ok ? 0 : 1;
 }

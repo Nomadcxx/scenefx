@@ -111,6 +111,46 @@ static bool test_blur_effects(struct fixture *f, bool cached) {
 	return ok;
 }
 
+static struct wlr_buffer *filled(struct fixture *f, uint32_t format, struct wlr_render_color color) {
+	struct wlr_buffer *buffer = create_target(f, format);
+	struct wlr_render_pass *pass = buffer == NULL ? NULL :
+		wlr_renderer_begin_buffer_pass(f->renderer, buffer, NULL);
+	if (pass == NULL) {
+		return NULL;
+	}
+	wlr_render_pass_add_rect(pass, &(struct wlr_render_rect_options){
+		.box = { .width = SIZE, .height = SIZE },
+		.color = color,
+		.blend_mode = WLR_RENDER_BLEND_MODE_NONE,
+	});
+	return wlr_render_pass_submit(pass) ? buffer : NULL;
+}
+
+// A window whose next buffer has alpha shows what is behind it.
+static bool test_buffer_gains_alpha(struct fixture *f) {
+	struct screen s;
+	if (!screen_init(&s, f)) {
+		return false;
+	}
+	struct wlr_buffer *opaque = filled(f, DRM_FORMAT_XRGB8888, (struct wlr_render_color){ .a = 1 });
+	struct wlr_buffer *clear = filled(f, DRM_FORMAT_ARGB8888, (struct wlr_render_color){ 0 });
+	if (opaque == NULL || clear == NULL) {
+		fprintf(stderr, "FAIL alpha: no buffer\n");
+		return false;
+	}
+	wlr_scene_rect_create(&s.scene->tree, SIZE, SIZE, (float[4]){ 0.8f, 0.2f, 0.1f, 1 });
+	struct wlr_scene_buffer *window = wlr_scene_buffer_create(&s.scene->tree, opaque);
+	bool ok = screen_shows(&s, false, "opaque window", (int[3]){ 0, 0, 0 });
+	wlr_scene_buffer_set_buffer(window, clear);
+	ok = screen_shows(&s, false, "window that gained alpha", (int[3]){ 818, 205, 102 }) && ok;
+	wlr_scene_buffer_set_buffer(window, opaque);
+	ok = screen_shows(&s, false, "window that lost it", (int[3]){ 0, 0, 0 }) && ok;
+	screen_finish(&s);
+	wlr_buffer_drop(opaque);
+	wlr_buffer_drop(clear);
+	return ok;
+}
+
 int main(void) {
 	struct fixture f;
 	if (!fixture_init(&f)) {
@@ -120,6 +160,7 @@ int main(void) {
 	bool ok = test_shadow_corners(&f);
 	ok = test_blur_effects(&f, false) && ok;
 	ok = test_blur_effects(&f, true) && ok;
+	ok = test_buffer_gains_alpha(&f) && ok;
 	fixture_finish(&f);
 	return ok ? 0 : 1;
 }
